@@ -1,0 +1,17 @@
+From: Northbank <desk@northbannk.example>
+Reply-To: desk@example.org
+Subject: Urgent account notice
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="sample"
+
+--sample
+Content-Type: text/html; charset=utf-8
+
+<p>Your account will be suspended. Enter your password immediately.</p>
+<a href="https://203.0.113.14/login">https://northbank.example</a>
+--sample
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="invoice.pdf.exe"
+
+Inert placeholder text.
+--sample--

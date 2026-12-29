@@ -1,0 +1,6 @@
+From: Newsletter <updates@example.org>
+Subject: Read our latest issue
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<p>Open <a href="https://redirect.example.net/private?ticket=demo">https://example.org</a>.</p>

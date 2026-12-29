@@ -1,0 +1,5 @@
+From: invalid-address
+Subject: Broken message
+Content-Type: multipart/mixed; boundary="missing"
+
+This message is missing its MIME boundaries.
