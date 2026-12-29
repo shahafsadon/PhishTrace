@@ -54,11 +54,18 @@ Expect 60 points and High with engine 1.1. To verify persistence, stop and start
 | Request | Success | Behavior |
 |---|---|---|
 | POST /api/v1/scans | 201 | One multipart field named `file`, ending in .txt or .eml. Returns a UUID and assessment. |
-| GET /api/v1/scans | 200 | Paginated summaries. Optional case-sensitive `classification` of Low, Medium, High or Critical. |
+| GET /api/v1/stats | 200 | All-time scan count, severity totals, mean scan duration and current engine version. |
+| GET /api/v1/scans | 200 | Paginated summaries. Optional `scan_id` prefix and case-sensitive `classification` of Low, Medium, High or Critical. |
 | GET /api/v1/scans/{scan_id} | 200 | Stored findings, points, summary and limitations. Successful lookups add a view event. |
 | GET /api/v1/actions | 200 | Paginated events with request and scan IDs. |
 | GET /health/live | 200 | Process responsiveness, independent of PostgreSQL. |
-| GET /health/ready | 200 or 503 | Checks database access to both tables with a four-second HTTP deadline. |
+| GET /health/ready | 200 or 503 | Checks database access to both tables with a four-second HTTP deadline. Returns `status` and `engine_version` when ready. |
+
+The dashboard reads `total`, `counts`, `average_duration_ms` and `engine_version` from the stats endpoint. PostgreSQL aggregates all scans in a single query. Empty history returns zero for each classification and a null mean. The engine version identifies the running scanner, independent of earlier assessments.
+
+Use `GET /api/v1/scans?scan_id=abcd&classification=High` to combine filters. A scan ID may be a full UUID or a prefix of 1 to 32 hexadecimal digits, case-insensitive, with optional standard UUID separators. Malformed values return 422. The query binds lower and upper UUID bounds so the primary key index remains usable. Filtering happens before the count and page selection. Searching creates no activity event.
+
+For findings awarded zero points, `scoring_note` explains a known category limit or the overall score limit for a context finding. The API reads awarded points and the matching engine version’s limits. If the reason cannot be established, the note is null. No historical score is recalculated.
 
 Both histories return `page`, `page_size`, `total` and `items`. Pages begin at 1 and default to 20 items, maximum 100. Results sort by UTC creation time descending with a UUID tie-breaker. The count and rows share one database snapshot per request. New inserts can shift offset-based pages between requests.
 

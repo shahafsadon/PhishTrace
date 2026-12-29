@@ -1,6 +1,9 @@
 from dataclasses import dataclass, field
 
 
+ENGINE_VERSION = "1.1"
+
+
 class ScanError(ValueError):
     """An input error safe to display without exposing the original message."""
 
@@ -55,4 +58,4 @@ class Report:
     summary: str
     findings: tuple[Finding, ...]
     limitations: tuple[str, ...]
-    engine_version: str = "1.1"
+    engine_version: str = ENGINE_VERSION

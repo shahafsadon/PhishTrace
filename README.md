@@ -1,6 +1,24 @@
 # PhishTrace
 
-PhishTrace analyzes email files locally and explains which signals contributed to a risk score. The standalone CLI and FastAPI service share one offline detection engine. The API stores reduced reports and action history in PostgreSQL. A browser interface and monitored AWS deployment are planned.
+PhishTrace analyzes email files locally and explains which signals contributed to a risk score. The standalone CLI and FastAPI service share one offline detection engine. The API stores reduced reports and action history in PostgreSQL. The React dashboard shows live statistics, investigation reports and scan activity. Monitored AWS deployment is planned.
+
+## Run the dashboard
+
+Start [PostgreSQL and FastAPI](docs/api.md) first. From the repository root in a second PowerShell window, use Node.js 24 and npm.
+
+```powershell
+Set-Location frontend
+npm.cmd ci
+npm.cmd run dev
+```
+
+Open [PhishTrace](http://127.0.0.1:5173). Select a synthetic file from `samples/synthetic` and choose **Scan email**. Only the immediate view shows approved evidence. Refreshing or reopening the report loads the stored version and records a view event. Only the theme is saved in browser storage.
+
+In **Scan History**, enter the full scan ID or its first few hexadecimal digits and press Enter. Search covers every page and combines with the severity filter. Use **Back to History** to return to the same results. In **Activity Log**, hover over a shortened ID to see the full UUID or use the copy button to copy it.
+
+The sidebar checks database-backed API readiness every 30 seconds while the tab is visible. It shows the engine version from the most recent successful readiness check. See the [API guide](docs/api.md#contract) for search syntax, evidence retention and scoring limits.
+
+Run `npm.cmd test`, `npm.cmd run lint` and `npm.cmd run build` inside `frontend`. The build checks strict TypeScript and writes static assets to `frontend/dist`. Vite proxies relative `/api` and `/health` requests to the local API during development. Set `API_PROXY_TARGET` to override the development target. Hash navigation allows a future backend image to serve the build at the site root alongside those routes. The current API does not serve the build.
 
 ## Run the local API
 
