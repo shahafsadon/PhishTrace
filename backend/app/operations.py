@@ -46,7 +46,7 @@ def install_operations(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError) -> JSONResponse:
         # Validation details can echo query strings and user input.
-        return error(request, 422, "Check the path, classification and pagination parameters.")
+        return error(request, 422, "Check the scan ID, classification and pagination parameters.")
 
     @app.exception_handler(ScanError)
     async def invalid_email(request: Request, exc: ScanError) -> JSONResponse:

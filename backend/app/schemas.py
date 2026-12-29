@@ -4,9 +4,16 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Risk = Literal["Low", "Medium", "High", "Critical"]
+
+
+class ScanStats(BaseModel):
+    total: int
+    counts: dict[Risk, int]
+    average_duration_ms: float | None
+    engine_version: str
 
 
 class Pagination(BaseModel):
@@ -17,6 +24,19 @@ class Pagination(BaseModel):
 
 class ScanQuery(Pagination):
     classification: Risk | None = None
+    scan_id: str | None = Field(default=None, min_length=1, max_length=36)
+
+    @field_validator("scan_id")
+    @classmethod
+    def normalize_prefix(cls, value: str) -> str:
+        """Accept hexadecimal digits or a prefix of the canonical UUID spelling."""
+        prefix = value.lower()
+        digits = prefix.replace("-", "")
+        if not 1 <= len(digits) <= 32 or any(c not in "0123456789abcdef" for c in digits):
+            raise ValueError("Invalid scan ID")
+        if "-" in prefix and not str(UUID(hex=digits.ljust(32, "0"))).startswith(prefix):
+            raise ValueError("Invalid scan ID separators")
+        return digits
 
 
 class ScanSummary(BaseModel):
@@ -42,6 +62,7 @@ class StoredFinding(BaseModel):
 
 
 class Finding(StoredFinding):
+    scoring_note: str | None = None
     evidence: str | None = Field(default=None, description="Safe POST preview only. Null in history.")
 
 

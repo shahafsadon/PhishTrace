@@ -82,6 +82,10 @@ def test_persistence_and_actions(database: Engine, samples: Path):
         assert preview["EXECUTABLE"] == "File extension [.]exe"
         assert preview["IP_LINK"] == "IPv4 literal"
         assert preview["LOOKALIKE"] is None
+        notes = {item["rule_id"]: item["scoring_note"] for item in report["findings"]}
+        assert "30-point Sender limit" in notes["DISPLAY_NAME"]
+        assert "overall score" in notes["CREDENTIAL_PRESSURE"]
+        assert notes["LOOKALIKE"] is None
         assert read.json() == report | {
             "findings": [item | {"evidence": None} for item in report["findings"]]
         }
@@ -174,7 +178,7 @@ def test_database_unavailable(caplog):
     with TestClient(create_app(engine)) as api:
         assert api.get("/health/live").status_code == 200
         responses = [
-            api.get("/health/ready"), api.get(SCANS), api.get(ACTIONS),
+            api.get("/health/ready"), api.get("/api/v1/stats"), api.get(SCANS), api.get(ACTIONS),
             api.get(f"{SCANS}/{uuid4()}"), upload(api, b"hello"),
         ]
         for response in responses:
@@ -285,3 +289,52 @@ def test_migration_round_trip(database: Engine):
         command.upgrade(config, "head")
         command.upgrade(config, "head")
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0001"
+
+
+def test_empty_stats(client: TestClient):
+    response = client.get("/api/v1/stats")
+    assert response.status_code == 200
+    assert response.json() == {
+        "total": 0, "average_duration_ms": None, "engine_version": analyze(b"hello").engine_version,
+        "counts": {"Low": 0, "Medium": 0, "High": 0, "Critical": 0},
+    }
+
+
+def test_stats_cover_all_scans(client: TestClient, samples: Path):
+    reports = [
+        upload(client, (samples / name).read_bytes(), name).json()
+        for name in ("combined.eml", "combined.eml", "credentials.txt", "ip-link.txt", "business.txt")
+    ]
+    stats = client.get("/api/v1/stats").json()
+    assert stats["total"] == len(reports)
+    assert stats["counts"] == {"Low": 1, "Medium": 1, "High": 1, "Critical": 2}
+    assert stats["average_duration_ms"] == pytest.approx(
+        sum(item["duration_ms"] for item in reports) / len(reports)
+    )
+    assert client.get(ACTIONS).json()["total"] == len(reports)
+
+
+def test_scan_search_before_pagination(client: TestClient):
+    first = upload(client, b"Hello").json()["id"]
+    upload(client, b"http://192.0.2.1")
+    assert client.get(SCANS, params={"page_size": 1}).json()["items"][0]["id"] != first
+    for prefix in (first, first[:8].upper(), first[:13], first.replace("-", "")):
+        params = {"scan_id": prefix, "page_size": 1, "classification": "Low"}
+        page = client.get(SCANS, params=params).json()
+        assert page["total"] == 1 and page["items"][0]["id"] == first
+        assert client.get(SCANS, params=params | {"page": 2}).json()["items"] == []
+        assert client.get(SCANS, params=params | {"classification": "High"}).json()["total"] == 0
+    assert client.get(ACTIONS).json()["total"] == 2
+
+
+@pytest.mark.parametrize("prefix", ["", "-", "ab-cd", "a" * 33, "%", "x' OR 1=1"])
+def test_invalid_scan_prefix(client: TestClient, prefix: str):
+    response = client.get(SCANS, params={"scan_id": prefix})
+    assert response.status_code == 422
+    assert response.json()["code"] == "invalid_input"
+
+
+def test_readiness_reports_running_engine(client: TestClient):
+    assert client.get("/health/ready").json() == {
+        "status": "ready", "engine_version": analyze(b"hello").engine_version,
+    }

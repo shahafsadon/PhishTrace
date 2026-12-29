@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
 from time import perf_counter
-from typing import Annotated
+from typing import Annotated, get_args
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
@@ -16,10 +16,13 @@ from sqlalchemy.orm import Session, defer
 
 from .database import Action, Scan, database_url, make_engine
 from .detection import analyze
+from .detection.models import ENGINE_VERSION
+from .detection.scoring import CAPS, MAX_SCORE
 from .detection.rules import ARCHIVES, EXECUTABLE, MACROS, PHRASES
 from .operations import install_operations
 from .schemas import (
-    ActionRecord, ErrorResponse, Page, Pagination, ScanQuery, ScanReport, ScanSummary, StoredFinding,
+    ActionRecord, ErrorResponse, Page, Pagination, Risk, ScanQuery, ScanReport,
+    ScanStats, ScanSummary, StoredFinding,
 )
 from .uploads import ScanUpload, read_upload
 
@@ -65,6 +68,25 @@ def assess(raw: bytes) -> tuple[Scan, list[str | None]]:
     return scan, preview
 
 
+def public_report(scan: Scan) -> ScanReport:
+    """Explain known limits using awarded points, without rescoring stored reports."""
+    report = ScanReport.model_validate(scan)
+    if report.engine_version != ENGINE_VERSION:
+        return report
+    totals: dict[str, int] = {}
+    for item in report.findings:
+        totals[item.category] = totals.get(item.category, 0) + item.points
+    for item in report.findings:
+        if item.points:
+            continue
+        cap = CAPS.get(item.category)
+        if cap is not None and totals[item.category] == cap:
+            item.scoring_note = f"Other findings reached the {cap}-point {item.category} limit."
+        elif item.category == "Context" and report.score == MAX_SCORE:
+            item.scoring_note = f"The overall score already reached its {MAX_SCORE}-point limit."
+    return report
+
+
 @router.post("/scans", status_code=201, openapi_extra={
     "requestBody": {
         "required": True,
@@ -78,7 +100,7 @@ def create_scan(request: Request, raw: Annotated[bytes, Depends(read_upload)]) -
         session.add(scan)
         session.flush()
         session.add(Action(scan_id=scan.id, event="scan_created", request_id=request.state.request_id))
-        result = ScanReport.model_validate(scan)
+        result = public_report(scan)
     for finding, evidence in zip(result.findings, preview, strict=True):
         finding.evidence = evidence
     request.state.scan_id = str(result.id)
@@ -93,6 +115,11 @@ def history(engine: Engine, query: Pagination, model: type[Scan] | type[Action])
         statement = statement.options(defer(Scan.findings), defer(Scan.limitations))
         if query.classification:
             statement = statement.where(Scan.classification == query.classification)
+        if query.scan_id:
+            # A UUID range keeps the primary-key index usable for prefix searches.
+            lower = UUID(hex=query.scan_id.ljust(32, "0"))
+            upper = UUID(hex=query.scan_id.ljust(32, "f"))
+            statement = statement.where(Scan.id.between(lower, upper))
     # Keep total and items on one snapshot when another instance inserts a row.
     with Session(engine.execution_options(isolation_level="REPEATABLE READ")) as session:
         total = session.scalar(statement.with_only_columns(func.count(), maintain_column_froms=True))
@@ -103,9 +130,28 @@ def history(engine: Engine, query: Pagination, model: type[Scan] | type[Action])
     return {"items": rows, "page": query.page, "page_size": query.page_size, "total": total}
 
 
+@router.get("/stats")
+def stats(request: Request) -> ScanStats:
+    """Aggregate the full history in one snapshot without reading report JSON."""
+    bands = get_args(Risk)
+    statement = select(
+        func.count(Scan.id).label("total"),
+        func.avg(Scan.duration_ms).label("average"),
+        *(func.count().filter(Scan.classification == band).label(band) for band in bands),
+    )
+    with Session(request.app.state.engine) as session:
+        row = session.execute(statement).mappings().one()
+    return ScanStats(
+        total=row["total"],
+        counts={band: row[band] for band in bands},
+        average_duration_ms=row["average"],
+        engine_version=ENGINE_VERSION,
+    )
+
+
 @router.get("/scans")
 def scans(request: Request, query: Annotated[ScanQuery, Query()]) -> Page[ScanSummary]:
-    """List newest assessments first, optionally filtered by risk classification."""
+    """List newest assessments first, optionally filtered by severity and scan ID prefix."""
     return Page[ScanSummary].model_validate(history(request.app.state.engine, query, Scan))
 
 
@@ -117,7 +163,7 @@ def get_scan(request: Request, scan_id: UUID) -> ScanReport:
         scan = session.get(Scan, scan_id)
         if scan is None:
             raise HTTPException(404, "Scan not found.")
-        result = ScanReport.model_validate(scan)
+        result = public_report(scan)
         session.add(Action(scan_id=scan_id, event="report_viewed", request_id=request.state.request_id))
     request.state.event = "report_viewed"
     return result
@@ -163,6 +209,6 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                 await asyncio.to_thread(check_database, pool)
         except (SQLAlchemyError, TimeoutError):
             raise HTTPException(503, "Database temporarily unavailable.") from None
-        return {"status": "ready"}
+        return {"status": "ready", "engine_version": ENGINE_VERSION}
 
     return app
