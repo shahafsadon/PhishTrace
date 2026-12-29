@@ -1,0 +1,168 @@
+"""PhishTrace REST API. Detection and SQL run in FastAPI's synchronous worker pool."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from ipaddress import ip_address
+from time import perf_counter
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from sqlalchemy import func, select, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, defer
+
+from .database import Action, Scan, database_url, make_engine
+from .detection import analyze
+from .detection.rules import ARCHIVES, EXECUTABLE, MACROS, PHRASES
+from .operations import install_operations
+from .schemas import (
+    ActionRecord, ErrorResponse, Page, Pagination, ScanQuery, ScanReport, ScanSummary, StoredFinding,
+)
+from .uploads import ScanUpload, read_upload
+
+READINESS_SECONDS = 4
+router = APIRouter(
+    prefix="/api/v1",
+    responses={status: {"model": ErrorResponse} for status in (400, 404, 413, 415, 422, 500, 503)},
+)
+
+
+EXTENSION_RULES = {"EXECUTABLE": EXECUTABLE, "MACROS": MACROS, "ARCHIVE": ARCHIVES}
+
+
+def preview_evidence(rule_id: str, value: str) -> str | None:
+    """Default to withholding evidence, including any new engine rule."""
+    if rule_id in {"CREDENTIALS", "URGENCY", "PAYMENT", "THREAT"} and PHRASES[rule_id].fullmatch(value):
+        return value
+    if rule_id in EXTENSION_RULES:
+        for suffix in EXTENSION_RULES[rule_id]:
+            if value == f"File extension [.]{suffix}":
+                return value
+    if rule_id == "IP_LINK":
+        try:
+            address = ip_address(value.replace("[.]", "."))
+        except ValueError:
+            return None
+        return f"IPv{address.version} literal"
+    return None
+
+
+def assess(raw: bytes) -> tuple[Scan, list[str | None]]:
+    """Separate the response preview from the persisted record before opening a session."""
+    started = perf_counter()
+    report = analyze(raw)
+    duration_ms = round((perf_counter() - started) * 1000)
+    findings = [StoredFinding.model_validate(item).model_dump() for item in report.findings]
+    preview = [preview_evidence(item.rule_id, item.evidence) for item in report.findings]
+    scan = Scan(
+        score=report.score, classification=report.classification, summary=report.summary,
+        engine_version=report.engine_version, duration_ms=duration_ms,
+        findings=findings, limitations=list(report.limitations),
+    )
+    return scan, preview
+
+
+@router.post("/scans", status_code=201, openapi_extra={
+    "requestBody": {
+        "required": True,
+        "content": {"multipart/form-data": {"schema": ScanUpload.model_json_schema()}},
+    }
+})
+def create_scan(request: Request, raw: Annotated[bytes, Depends(read_upload)]) -> ScanReport:
+    """Analyze one email and atomically save the report and creation event."""
+    scan, preview = assess(raw)
+    with Session(request.app.state.engine) as session, session.begin():
+        session.add(scan)
+        session.flush()
+        session.add(Action(scan_id=scan.id, event="scan_created", request_id=request.state.request_id))
+        result = ScanReport.model_validate(scan)
+    for finding, evidence in zip(result.findings, preview, strict=True):
+        finding.evidence = evidence
+    request.state.scan_id = str(result.id)
+    request.state.event = "scan_created"
+    return result
+
+
+def history(engine: Engine, query: Pagination, model: type[Scan] | type[Action]) -> dict[str, object]:
+    """Use a UUID tie-breaker when records share a timestamp."""
+    statement = select(model)
+    if isinstance(query, ScanQuery):
+        statement = statement.options(defer(Scan.findings), defer(Scan.limitations))
+        if query.classification:
+            statement = statement.where(Scan.classification == query.classification)
+    # Keep total and items on one snapshot when another instance inserts a row.
+    with Session(engine.execution_options(isolation_level="REPEATABLE READ")) as session:
+        total = session.scalar(statement.with_only_columns(func.count(), maintain_column_froms=True))
+        rows = session.scalars(
+            statement.order_by(model.created_at.desc(), model.id.desc())
+            .offset((query.page - 1) * query.page_size).limit(query.page_size)
+        ).all()
+    return {"items": rows, "page": query.page, "page_size": query.page_size, "total": total}
+
+
+@router.get("/scans")
+def scans(request: Request, query: Annotated[ScanQuery, Query()]) -> Page[ScanSummary]:
+    """List newest assessments first, optionally filtered by risk classification."""
+    return Page[ScanSummary].model_validate(history(request.app.state.engine, query, Scan))
+
+
+@router.get("/scans/{scan_id}")
+def get_scan(request: Request, scan_id: UUID) -> ScanReport:
+    """Retrieve a stored report and record a successful lookup."""
+    request.state.scan_id = str(scan_id)
+    with Session(request.app.state.engine) as session, session.begin():
+        scan = session.get(Scan, scan_id)
+        if scan is None:
+            raise HTTPException(404, "Scan not found.")
+        result = ScanReport.model_validate(scan)
+        session.add(Action(scan_id=scan_id, event="report_viewed", request_id=request.state.request_id))
+    request.state.event = "report_viewed"
+    return result
+
+
+@router.get("/actions")
+def actions(request: Request, query: Annotated[Pagination, Query()]) -> Page[ActionRecord]:
+    """List creation and report lookup events, newest first."""
+    return Page[ActionRecord].model_validate(history(request.app.state.engine, query, Action))
+
+
+def check_database(engine: Engine) -> None:
+    with engine.connect() as connection:
+        connection.execute(text("SELECT scans.id, actions.id FROM scans, actions LIMIT 0"))
+
+
+def create_app(engine: Engine | None = None) -> FastAPI:
+    """Build an application with one shared connection pool and request-scoped sessions."""
+    pool = engine if engine is not None else make_engine(database_url())
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if engine is None:
+                pool.dispose()
+
+    app = FastAPI(title="PhishTrace", version="1.0", lifespan=lifespan)
+    app.state.engine = pool
+    install_operations(app)
+    app.include_router(router)
+
+    @app.get("/health/live")
+    async def live() -> dict[str, str]:
+        return {"status": "alive"}
+
+    @app.get("/health/ready", responses={503: {"model": ErrorResponse}})
+    async def ready() -> dict[str, str]:
+        # The HTTP deadline also covers waiting for a pool slot or a stalled socket.
+        try:
+            async with asyncio.timeout(READINESS_SECONDS):
+                await asyncio.to_thread(check_database, pool)
+        except (SQLAlchemyError, TimeoutError):
+            raise HTTPException(503, "Database temporarily unavailable.") from None
+        return {"status": "ready"}
+
+    return app

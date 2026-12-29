@@ -303,6 +303,7 @@ logs/
 *.emlx
 *.txt
 !backend/requirements.txt
+!backend/requirements-cli.txt
 !backend/requirements-dev.txt
 !samples/synthetic/attachment.eml
 !samples/synthetic/body-only.txt
