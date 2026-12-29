@@ -1,0 +1,4 @@
+From: Invitations <invite@example.org>
+Subject: Meeting
+
+Your meeting link is https://198.51.100.12/meeting.

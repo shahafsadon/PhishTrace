@@ -1,0 +1,7 @@
+From: Operations <operations@northbank.example>
+Reply-To: calendar@events.northbank.example
+To: staff@example.org
+Subject: Project review agenda
+
+The meeting starts at 10. Review the notes at https://team.example.org/agenda.
+Bring questions for the planning session.

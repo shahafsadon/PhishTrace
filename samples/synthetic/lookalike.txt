@@ -1,0 +1,4 @@
+From: Northbank <billing@northbannk.example>
+Subject: Updated statement
+
+The statement is available in the billing portal.
