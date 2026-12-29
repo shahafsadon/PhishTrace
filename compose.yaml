@@ -3,12 +3,56 @@ name: phishtrace
 x-postgres: &postgres
   image: postgres:17-alpine
   healthcheck:
-    test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
     interval: 2s
     timeout: 3s
     retries: 20
 
+x-runtime: &runtime
+  image: phishtrace-app:local
+  platform: linux/amd64
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment:
+    DB_HOST: db
+    DB_PORT: "5432"
+    DB_NAME: phishtrace
+    DB_USER: phishtrace
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a local password in .env}
+    PGSSLMODE: disable
+    API_DOCS: ${API_DOCS:-false}
+
 services:
+  migrate:
+    <<: *runtime
+    command: ["python", "-m", "alembic", "-c", "alembic.ini", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    <<: *runtime
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5).close()"]
+      interval: 30s
+      start_period: 10s
+      start_interval: 2s
+      timeout: 6s
+      retries: 3
+
   db:
     <<: *postgres
     environment:
