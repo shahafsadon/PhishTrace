@@ -1,0 +1,287 @@
+"""Integration tests use only the separate Compose test service."""
+
+import json
+import logging
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+from app.database import ROOT, Action, database_url, make_engine
+from app.detection import analyze
+from app.detection.parser import MAX_BYTES
+from app.main import create_app
+
+SCANS = "/api/v1/scans"
+ACTIONS = "/api/v1/actions"
+
+
+@pytest.fixture
+def database() -> Iterator[Engine]:
+    engine = make_engine(database_url(test=True))
+    schema = "test_" + uuid4().hex
+    with engine.begin() as connection:
+        assert connection.scalar(text("SELECT current_database()")) == "phishtrace_test"
+        connection.execute(CreateSchema(schema))
+
+    @event.listens_for(engine, "begin")
+    def select_schema(connection):
+        connection.exec_driver_sql(f"SET LOCAL search_path TO {schema}")
+
+    try:
+        with engine.begin() as connection:
+            config = Config(str(ROOT / "backend/alembic.ini"))
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+        yield engine
+    finally:
+        # Only the new, randomly named test schema belongs to this test.
+        event.remove(engine, "begin", select_schema)
+        with engine.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        engine.dispose()
+
+
+@pytest.fixture
+def client(database: Engine) -> Iterator[TestClient]:
+    with TestClient(create_app(database)) as api:
+        yield api
+
+
+def upload(client: TestClient, raw: bytes, name: str = "test.txt"):
+    return client.post(SCANS, files={"file": (name, raw, "application/octet-stream")})
+
+
+def test_persistence_and_actions(database: Engine, samples: Path):
+    raw = (samples / "combined.eml").read_bytes()
+    expected = analyze(raw)
+    with TestClient(create_app(database)) as first:
+        response = upload(first, raw, "message.EML")
+        assert response.status_code == 201
+        report = response.json()
+        assert report["created_at"].endswith("Z")
+        assert report["duration_ms"] >= 0
+        assert report["engine_version"] == expected.engine_version
+        assert report["score"] == sum(f["points"] for f in report["findings"]) == expected.score
+        assert report["limitations"] == list(expected.limitations)
+        assert [f["rule_id"] for f in report["findings"]] == [f.rule_id for f in expected.findings]
+
+    database.dispose()
+    with TestClient(create_app(database)) as second:
+        read = second.get(f"{SCANS}/{report['id']}")
+        preview = {item["rule_id"]: item["evidence"] for item in report["findings"]}
+        assert preview["CREDENTIALS"] == "enter your password"
+        assert preview["EXECUTABLE"] == "File extension [.]exe"
+        assert preview["IP_LINK"] == "IPv4 literal"
+        assert preview["LOOKALIKE"] is None
+        assert read.json() == report | {
+            "findings": [item | {"evidence": None} for item in report["findings"]]
+        }
+        events = second.get(ACTIONS).json()["items"]
+        assert [item["event"] for item in events] == ["report_viewed", "scan_created"]
+        assert all(item["scan_id"] == report["id"] for item in events)
+        assert events[0]["request_id"] == read.headers["X-Request-ID"]
+        assert events[1]["request_id"] == response.headers["X-Request-ID"]
+        assert events[0]["request_id"] != events[1]["request_id"]
+
+
+@pytest.mark.parametrize(("name", "body", "status"), [
+    ("email.exe", b"hello", 415),
+    ("empty.txt", b"", 422),
+    ("binary.txt", b"\x00", 422),
+    ("broken.eml", b"Content-Type: multipart/mixed; boundary=x\n\nmissing", 422),
+    ("oversize.txt", b"a" * (MAX_BYTES + 1), 413),
+])
+def test_invalid_upload(client: TestClient, name: str, body: bytes, status: int):
+    response = upload(client, body, name)
+    assert response.status_code == status
+    assert response.json()["request_id"] == response.headers["X-Request-ID"]
+    assert client.get(SCANS).json()["total"] == client.get(ACTIONS).json()["total"] == 0
+
+
+def test_streamed_limit_and_bad_forms(client: TestClient):
+    headers = {"Content-Type": "multipart/form-data; boundary=test"}
+
+    def chunks():
+        yield b'--test\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\n'
+        yield b"x" * MAX_BYTES
+        yield b"x"
+        yield b"\r\n--test--\r\n"
+
+    assert client.post(SCANS, content=chunks(), headers=headers).status_code == 413
+    assert client.post(SCANS, content=b"bad").status_code == 415
+    assert client.post(SCANS, files={"other": ("a.txt", b"hello")}).status_code == 400
+    assert client.post(SCANS, files={"file": ("a.txt", b"a"), "extra": ("b.txt", b"b")}).status_code == 400
+
+
+def test_history_and_filters(client: TestClient):
+    ids = [upload(client, raw).json()["id"] for raw in (b"Hello", b"Urgent", b"http://192.0.2.1")]
+    for path, key in [(SCANS, "id"), (ACTIONS, "scan_id")]:
+        first = client.get(path, params={"page_size": 2}).json()
+        second = client.get(path, params={"page_size": 2, "page": 2}).json()
+        assert first["total"] == second["total"] == 3
+        assert [row[key] for row in first["items"] + second["items"]] == ids[::-1]
+    low = client.get(SCANS, params={"classification": "Low"}).json()
+    assert low["total"] == 2
+    assert all(row["classification"] == "Low" and "findings" not in row for row in low["items"])
+    assert client.get(SCANS + "?classification=High").json()["items"] == []
+
+
+def test_unknown_and_invalid_requests(client: TestClient):
+    assert client.get(f"{SCANS}/{uuid4()}").status_code == 404
+    for path in [SCANS + "/invalid", SCANS + "?page=0", SCANS + "?classification=unknown",
+                 ACTIONS + "?page_size=101"]:
+        response = client.get(path)
+        assert response.status_code == 422
+        assert set(response.json()) == {"message", "code", "request_id"}
+    assert client.get(ACTIONS).json()["total"] == 0
+
+
+def test_event_constraint_failure_rolls_back_scan(client: TestClient):
+    def violate_constraint(mapper, connection, action):
+        action.event = "invalid"
+
+    event.listen(Action, "before_insert", violate_constraint)
+    try:
+        response = upload(client, b"hello")
+        assert response.status_code == 500
+        assert response.json()["code"] == "internal_error"
+        assert "INSERT" not in response.text
+        assert response.json()["request_id"] == response.headers["X-Request-ID"]
+    finally:
+        event.remove(Action, "before_insert", violate_constraint)
+    assert client.get(SCANS).json()["total"] == 0
+    assert client.get(ACTIONS).json()["total"] == 0
+
+
+def test_health_and_docs(client: TestClient):
+    for path in ("/health/live", "/health/ready", "/docs"):
+        assert client.get(path).status_code == 200
+    operation = client.get("/openapi.json").json()["paths"][SCANS]["post"]
+    assert "multipart/form-data" in operation["requestBody"]["content"]
+
+
+def test_database_unavailable(caplog):
+    engine = make_engine(database_url(test=True).set(port=1))
+    with TestClient(create_app(engine)) as api:
+        assert api.get("/health/live").status_code == 200
+        responses = [
+            api.get("/health/ready"), api.get(SCANS), api.get(ACTIONS),
+            api.get(f"{SCANS}/{uuid4()}"), upload(api, b"hello"),
+        ]
+        for response in responses:
+            assert response.status_code == 503
+            assert response.json()["code"] == "database_unavailable"
+            assert "postgres" not in response.text
+            assert response.json()["request_id"] == response.headers["X-Request-ID"]
+        errors = [json.loads(row.message) for row in caplog.records
+                  if row.name == "phishtrace" and row.levelno == logging.ERROR]
+        assert [entry["request_id"] for entry in errors] == [
+            response.headers["X-Request-ID"] for response in responses
+        ]
+        assert all(entry["status"] == 503 for entry in errors)
+    assert engine.url.password not in caplog.text
+    engine.dispose()
+
+
+def test_readiness_deadline_does_not_affect_liveness(client: TestClient, monkeypatch):
+    monkeypatch.setattr("app.main.READINESS_SECONDS", 0.02)
+    monkeypatch.setattr("app.main.check_database", lambda engine: time.sleep(0.25))
+    assert client.get("/health/ready").status_code == 503
+    assert client.get("/health/live").status_code == 200
+
+
+def test_invalid_parameters_are_not_echoed(client: TestClient, caplog):
+    caplog.set_level(logging.INFO, logger="phishtrace")
+    response = client.get(SCANS + "?classification=private-value")
+    assert response.status_code == 422
+    assert "private-value" not in response.text
+    assert all("private-value" not in row.message for row in caplog.records if row.name == "phishtrace")
+
+
+def test_privacy_and_logs(database: Engine, client: TestClient, caplog):
+    caplog.set_level(logging.INFO, logger="phishtrace")
+    raw = (b"From: private-user@hidden.example\nReply-To: desk@example.net\n"
+           b"Subject: confidential\n\nEnter your password secret123. See http://192.0.2.99/private-key")
+    response = upload(client, raw, "private-file.txt")
+    assert response.status_code == 201
+    report = response.json()
+    previews = {f["rule_id"]: f["evidence"] for f in report["findings"]}
+    assert previews["REPLY_TO"] is None
+    assert previews["CREDENTIALS"] == "enter your password"
+    assert previews["IP_LINK"] == "IPv4 literal"
+    assert response.headers["Cache-Control"] == "no-store"
+    history = client.get(f"{SCANS}/{report['id']}")
+    assert all(item["evidence"] is None for item in history.json()["findings"])
+    record = next(json.loads(row.message) for row in caplog.records if row.name == "phishtrace")
+    assert UUID(record["request_id"]) == UUID(response.headers["X-Request-ID"])
+    assert record["scan_id"] == report["id"]
+    assert record["status"] == 201 and record["level"] == "INFO"
+    assert record["event"] == "scan_created"
+    assert record["timestamp"].endswith("+00:00") and record["duration_ms"] >= 0
+    with database.connect() as connection:
+        stored = connection.scalar(text("SELECT row_to_json(scans)::text FROM scans"))
+        assert all("evidence" not in item for item in json.loads(stored)["findings"])
+        actions = connection.scalar(text("SELECT json_agg(actions)::text FROM actions"))
+    for preview in ("enter your password", "IPv4 literal"):
+        assert preview not in stored + actions + caplog.text
+    for sensitive in ("private-user", "secret123", "hidden", "confidential", "private-key", "private-file",
+                      "192[.]0", "192.0", database.url.password):
+        assert sensitive not in stored + actions + caplog.text + response.text + history.text
+
+
+def test_independent_instances_share_history(database: Engine, client: TestClient):
+    with database.connect() as connection:
+        schema = connection.scalar(text("SELECT current_schema()"))
+    other = make_engine(database.url)
+
+    @event.listens_for(other, "begin")
+    def select_schema(connection):
+        connection.exec_driver_sql(f"SET LOCAL search_path TO {schema}")
+
+    try:
+        with TestClient(create_app(other)) as peer:
+            created = upload(client, b"See https://[2001:db8::1]/private")
+            assert created.json()["findings"][0]["evidence"] == "IPv6 literal"
+            scan_id = created.json()["id"]
+            viewed = peer.get(f"{SCANS}/{scan_id}")
+            assert viewed.json()["findings"][0]["evidence"] is None
+            events = client.get(ACTIONS).json()["items"]
+            assert [item["request_id"] for item in events] == [
+                viewed.headers["X-Request-ID"], created.headers["X-Request-ID"]
+            ]
+    finally:
+        other.dispose()
+
+
+def test_isolated_database_ignores_deployment_overrides(monkeypatch):
+    monkeypatch.setenv("DB_HOST", "writer.example")
+    monkeypatch.setenv("DB_PORT", "5432")
+    monkeypatch.setenv("DB_NAME", "reports")
+    monkeypatch.setenv("DB_USER", "api")
+    deployment = database_url()
+    assert (deployment.host, deployment.port) == ("writer.example", 5432)
+    assert (deployment.database, deployment.username) == ("reports", "api")
+    local = database_url(test=True)
+    assert local.host == "127.0.0.1"
+    assert local.database == local.username == "phishtrace_test"
+
+
+def test_migration_round_trip(database: Engine):
+    with database.begin() as connection:
+        config = Config(str(ROOT / "backend/alembic.ini"))
+        config.attributes["connection"] = connection
+        command.downgrade(config, "base")
+        assert connection.scalar(text("SELECT to_regclass('scans')")) is None
+        assert connection.scalar(text("SELECT to_regclass('actions')")) is None
+        command.upgrade(config, "head")
+        command.upgrade(config, "head")
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0001"
