@@ -1,6 +1,7 @@
 """PhishTrace REST API. Detection and SQL run in FastAPI's synchronous worker pool."""
 
 import asyncio
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
@@ -9,12 +10,14 @@ from typing import Annotated, get_args
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
-from .database import Action, Scan, database_url, make_engine
+from .database import ROOT, Action, Scan, database_url, make_engine
 from .detection import analyze
 from .detection.models import ENGINE_VERSION
 from .detection.scoring import CAPS, MAX_SCORE
@@ -192,7 +195,11 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             if engine is None:
                 pool.dispose()
 
-    app = FastAPI(title="PhishTrace", version="1.0", lifespan=lifespan)
+    docs = os.getenv("API_DOCS", "true").lower() == "true"
+    app = FastAPI(
+        title="PhishTrace", version="1.0", lifespan=lifespan,
+        openapi_url="/openapi.json" if docs else None,
+    )
     app.state.engine = pool
     install_operations(app)
     app.include_router(router)
@@ -210,5 +217,19 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         except (SQLAlchemyError, TimeoutError):
             raise HTTPException(503, "Database temporarily unavailable.") from None
         return {"status": "ready", "engine_version": ENGINE_VERSION}
+
+    static = ROOT / "static"
+    if static.is_dir():
+        # React uses URL fragments. Only these paths belong to the UI.
+        app.mount("/assets", StaticFiles(directory=static / "assets"), name="assets")
+
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
+        async def index() -> FileResponse:
+            return FileResponse(static / "index.html", headers={"Cache-Control": "no-cache"})
+
+        @app.api_route("/mark.svg", methods=["GET", "HEAD"], include_in_schema=False)
+        async def logo() -> FileResponse:
+            return FileResponse(static / "mark.svg", headers={"Cache-Control": "no-cache"})
 
     return app

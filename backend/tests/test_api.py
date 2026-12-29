@@ -338,3 +338,30 @@ def test_readiness_reports_running_engine(client: TestClient):
     assert client.get("/health/ready").json() == {
         "status": "ready", "engine_version": analyze(b"hello").engine_version,
     }
+
+
+def test_production_routes_and_cache(database: Engine, tmp_path: Path, monkeypatch):
+    static = tmp_path / "static"
+    assets = static / "assets"
+    assets.mkdir(parents=True)
+    (static / "index.html").write_text("<html>Dashboard</html>")
+    (static / "mark.svg").write_text("<svg/>")
+    (assets / "index-12345678.js").write_text("export {}")
+    monkeypatch.setattr("app.main.ROOT", tmp_path)
+    monkeypatch.setenv("API_DOCS", "false")
+    with TestClient(create_app(database)) as api:
+        for path in ("/", "/index.html", "/mark.svg"):
+            response = api.get(path)
+            assert response.status_code == 200
+            assert response.headers["Cache-Control"] == "no-cache"
+        asset = api.get("/assets/index-12345678.js")
+        assert asset.status_code == 200
+        assert "immutable" in asset.headers["Cache-Control"]
+        for path in ("/api/v1/missing", "/health/missing", "/assets/missing.js",
+                     "/docs", "/redoc", "/openapi.json", "/missing.css"):
+            response = api.get(path)
+            assert response.status_code == 404
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.json()["request_id"] == response.headers["X-Request-ID"]
+        for path in (SCANS, ACTIONS, "/health/ready", "/api/v1/stats"):
+            assert api.get(path).headers["Cache-Control"] == "no-store"
