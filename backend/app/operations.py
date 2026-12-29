@@ -66,7 +66,11 @@ def install_operations(app: FastAPI) -> None:
         status = response.status_code
         request_id = str(request.state.request_id)
         response.headers["X-Request-ID"] = request_id
-        response.headers["Cache-Control"] = "no-store"
+        if status in (200, 206, 304) and request.url.path.startswith("/assets/"):
+            # Vite fingerprints every file in the assets directory.
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers.setdefault("Cache-Control", "no-store")
         level = logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         # Whitelist operational fields. Never include raw paths, filenames or exception text.
         logger.log(level, json.dumps({

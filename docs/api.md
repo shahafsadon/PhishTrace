@@ -1,6 +1,6 @@
 # Local API and PostgreSQL
 
-Use PowerShell 7, Python 3.12 and Docker Desktop running Linux containers. Run commands from the repository root. Only PostgreSQL runs in containers. The Python API runs in the local virtual environment.
+Use PowerShell 7, Python 3.12 and Docker Desktop running Linux containers. Run commands from the repository root. In this development workflow PostgreSQL runs in containers and FastAPI runs in the local virtual environment. For the combined production build see the [Docker runbook](docker.md).
 
 ## Setup
 
