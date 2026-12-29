@@ -1,18 +1,21 @@
 # PhishTrace
 
-PhishTrace analyzes email files locally and explains which signals contributed to a risk score. The current release includes a Python detection engine and command-line scanner. A web interface, persistent history and monitored AWS deployment are planned.
+PhishTrace analyzes email files locally and explains which signals contributed to a risk score. The standalone CLI and FastAPI service share one offline detection engine. The API stores reduced reports and action history in PostgreSQL. A browser interface and monitored AWS deployment are planned.
 
-## Quick start on Windows
+## Run the local API
 
-Use Python 3.12. From the repository root in PowerShell, create an isolated environment and install the development dependencies.
+Follow the [PowerShell setup and API guide](docs/api.md) for the local PostgreSQL services, Alembic migrations and HTTP examples. After startup, explore [interactive API documentation](http://127.0.0.1:8000/docs).
+
+## Standalone CLI on Windows
+
+Use Python 3.12. From the repository root in PowerShell, create an isolated environment and install the CLI dependencies.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
-.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-cli.txt
 ```
 
-To run the scanner alone, install `backend/requirements.txt` in place of the development requirements. No web server, database, Docker daemon or cloud credentials are required.
+No web server, database, Docker daemon or cloud credentials are required for CLI scans.
 
 ```powershell
 Set-Location backend
@@ -37,4 +40,4 @@ Start with [the engine](backend/app/detection/engine.py). Its public function ac
 
 ## Privacy
 
-The scanner uses a bundled domain suffix list. It never opens destinations, loads remote images, executes attachments or saves reports. The terminal can still contain domain evidence. Keep private email, credentials, generated output and local settings outside version control. Use only synthetic examples for shared demonstrations.
+The scanner uses a bundled domain suffix list. It never opens destinations, loads remote images or executes attachments. The CLI does not save reports, but its terminal output can contain domain evidence. The immediate API response can show limited evidence. Stored reports and application logs exclude evidence values. See the [API privacy rules](docs/api.md#architecture-and-data-handling). Keep private email, credentials, generated output and local settings outside version control. Use only synthetic examples for shared demonstrations.
