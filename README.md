@@ -2,7 +2,17 @@
 
 PhishTrace analyzes email files locally and explains which signals contributed to a risk score. The standalone CLI and FastAPI service share one offline detection engine. The API stores reduced reports and action history in PostgreSQL. The React dashboard shows live statistics, investigation reports and scan activity. Monitored AWS deployment is planned.
 
-## Run the dashboard
+## Run the packaged application
+
+With Docker Desktop running Linux containers, follow the [one-time environment setup](docs/docker.md) and run the following from the repository root.
+
+```powershell
+docker compose up --build -d --wait
+```
+
+Open [PhishTrace on port 8080](http://127.0.0.1:8080). FastAPI serves the production React build and API from one image. Compose starts local PostgreSQL, migrates once and waits for application readiness. See the [Docker runbook](docs/docker.md) for configuration, logs, shutdown and external PostgreSQL deployment.
+
+## Run the dashboard with Vite
 
 Start [PostgreSQL and FastAPI](docs/api.md) first. From the repository root in a second PowerShell window, use Node.js 24 and npm.
 
@@ -18,7 +28,7 @@ In **Scan History**, enter the full scan ID or its first few hexadecimal digits 
 
 The sidebar checks database-backed API readiness every 30 seconds while the tab is visible. It shows the engine version from the most recent successful readiness check. See the [API guide](docs/api.md#contract) for search syntax, evidence retention and scoring limits.
 
-Run `npm.cmd test`, `npm.cmd run lint` and `npm.cmd run build` inside `frontend`. The build checks strict TypeScript and writes static assets to `frontend/dist`. Vite proxies relative `/api` and `/health` requests to the local API during development. Set `API_PROXY_TARGET` to override the development target. Hash navigation allows a future backend image to serve the build at the site root alongside those routes. The current API does not serve the build.
+Run `npm.cmd test`, `npm.cmd run lint` and `npm.cmd run build` inside `frontend`. The build checks strict TypeScript and writes static assets to `frontend/dist`. Vite proxies relative `/api` and `/health` requests to the local API during development. Set `API_PROXY_TARGET` to override the development target. Hash navigation allows a future backend image to serve the build at the site root alongside those routes. The packaged API serves the built assets at the site root.
 
 ## Run the local API
 
