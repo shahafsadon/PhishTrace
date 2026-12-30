@@ -1,6 +1,6 @@
 # PhishTrace operations in Stockholm
 
-The application root includes [the dashboard](application/fleet/dashboard.tf) and [seven alarms](application/fleet/alarms.tf) when the fleet is enabled. Registry-only mode has no monitoring resources. Follow the [validation workflow](README.md#read-only-validation) with the existing release variables and foundation state. The six-alarm deployment needs one additional alarm and an in-place dashboard update. Stop on unrelated changes, especially a new launch template from an updated AMI.
+The application root includes [the dashboard](application/fleet/dashboard.tf) and [seven alarms](application/fleet/alarms.tf) when the fleet is enabled. Registry-only mode has no monitoring resources. Follow the [validation workflow](README.md#read-only-validation) with the existing release variables and foundation state. The deployed fleet has all seven alarms. With unchanged inputs and AMI, expect an empty plan. Stop on unrelated changes, especially a new launch template from an updated AMI.
 
 ## Reading the dashboard
 
@@ -11,7 +11,7 @@ Open **CloudWatch → Dashboards → phishtrace-demo-operations** in eu-north-1.
 * **PostgreSQL** — Compare one-minute average CPU and connections with minimum free storage and freeable memory in bytes. The first DNS component of the standard RDS instance endpoint supplies DBInstanceIdentifier. Check the dimension again if moving to a proxy or custom DNS.
 * **Application** — Two live tables show errors and recent API requests. Use the response X-Request-ID or scan ID to follow an operation. Each log stream corresponds to an EC2 hostname. Application duration measures server request handling in milliseconds, including persistence. The scan report separately gives engine duration. ALB and application timings cover different intervals.
 
-The fourth EC2 panel plots NetworkIn and NetworkOut separately as byte sums over five minutes per instance. The alarm strip is generated from all threshold alarms and the target error-rate alarm.
+The fourth EC2 panel plots NetworkIn and NetworkOut separately as byte sums over five minutes per instance. The alarm strip shows all seven alarms. If fewer are visible, scroll inside the widget to see the second row.
 
 ## Alarm policy
 
@@ -22,7 +22,7 @@ No actions or subscriptions are enabled. Check state history under CloudWatch Al
 | Reduced capacity | Minimum healthy <2, 2/3 × 1 min | Missing | Detect lost redundancy while allowing brief transitions |
 | No healthy targets | Maximum healthy <1, 2/2 × 1 min | Breaching | Detect total outage or prolonged loss of health telemetry, including an empty group |
 | Target failures | Target 5xx ≥5% at ≥20 routed requests per period, 2/3 × 5 min | Not breaching | Avoid idle or single-request spikes. Inspect logs for low-volume errors |
-| ALB failures (pending deployment) | ALB 5xx sum ≥3, 1/1 × 1 min | Not breaching | Catch short bursts of failed connections before targets leave rotation |
+| ALB failures | ALB 5xx sum ≥3, 1/1 × 1 min | Not breaching | Catch short bursts of failed connections before targets leave rotation |
 | CPU | Fleet maximum ≥80%, 3/3 × 5 min | Missing | Catch sustained pressure even if one replica is idle |
 | EC2 checks | Fleet maximum ≥1, 2/3 × 1 min | Missing | Filter transient check failures |
 | RDS storage | Minimum <4 GiB, 2/3 × 5 min | Missing | Leave 20% headroom on 20 GiB |
@@ -31,7 +31,7 @@ Missing can produce INSUFFICIENT_DATA. CloudWatch may use older real points befo
 
 ### Why count ALB errors separately?
 
-The [failover test](../docs/failover-test.md) recorded ten HTTP 502 responses during the 31.6-second detection window. The ALB can generate these responses without receiving an HTTP response from the target. The application may therefore log nothing. The target rate alarm uses HTTPCode_Target_5XX_Count with LoadBalancer and TargetGroup. The new alarm uses HTTPCode_ELB_5XX_Count with only LoadBalancer, covering all listeners on this ALB.
+The [failover test](../docs/failover-test.md) recorded ten HTTP 502 responses during the 31.6-second detection window. The ALB can generate these responses without receiving an HTTP response from the target. The application may therefore log nothing. The target rate alarm uses HTTPCode_Target_5XX_Count with LoadBalancer and TargetGroup. The ALB alarm uses HTTPCode_ELB_5XX_Count with only LoadBalancer, covering all listeners on this ALB.
 
 Historical CloudWatch data for 12:13 UTC on 30 December 2026 confirms a one-minute sum of 10. That bucket would have breached the threshold of three without a minimum traffic requirement. This is a retrospective comparison, not a measured alarm transition. Publication and evaluation can lag recovery. A single error, a pair of errors or a burst split below threshold across minutes can escape detection. The metric is sparse. Absence is treated as non-breaching and does not establish health. Check healthy host count, ALB connectivity and target logs together.
 

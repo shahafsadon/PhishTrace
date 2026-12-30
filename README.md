@@ -8,7 +8,7 @@ Terraform deploys a digest-pinned image from private ECR to two EC2 instances ac
 
 1. Follow the [operator runbook](infra/README.md) for deployment, migration, access on port 9090 and cleanup.
 2. Use the [CloudWatch guide](infra/monitoring.md) to check host health, request outcomes and logs by request or scan ID.
-3. Review the [controlled application failover](docs/failover-test.md). The test measured 98.17% success across 545 probes, including 10 HTTP 502 responses during detection. The seventh alarm in Terraform addresses that gap and awaits deployment.
+3. Review the [controlled application failover](docs/failover-test.md). The test measured 98.17% success across 545 probes, including 10 HTTP 502 responses during detection. After the test, we deployed a seventh alarm to detect bursts of ALB-generated 5XX responses.
 
 ## Run the packaged application
 
