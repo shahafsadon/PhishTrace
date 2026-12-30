@@ -255,6 +255,15 @@ id_ed25519
 *.pfx
 *.tfvars
 *.tfvars.json
+*.tfvars.*
+*.tfvars.json.*
+*.tfstate.d/
+.terraform.tfstate.lock.info
+*.plan.*
+*.tfplan-*
+*.jsonl
+raw-evidence/
+diagnostics/
 
 # Terraform (keep .terraform.lock.hcl under version control)
 .terraform/

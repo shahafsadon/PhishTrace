@@ -365,3 +365,15 @@ def test_production_routes_and_cache(database: Engine, tmp_path: Path, monkeypat
             assert response.json()["request_id"] == response.headers["X-Request-ID"]
         for path in (SCANS, ACTIONS, "/health/ready", "/api/v1/stats"):
             assert api.get(path).headers["Cache-Control"] == "no-store"
+
+
+def test_runtime_password_file_is_separate_from_local_test_config(tmp_path, monkeypatch):
+    path = tmp_path / "password"
+    path.write_text("from-file\n")
+    monkeypatch.setenv("POSTGRES_PASSWORD_FILE", str(path))
+    monkeypatch.setenv("POSTGRES_PASSWORD", "local-only")
+    assert database_url().password == "from-file"
+    assert database_url(test=True).password == "local-only"
+    path.write_text("")
+    with pytest.raises(RuntimeError):
+        database_url()

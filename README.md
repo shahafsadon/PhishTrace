@@ -1,6 +1,14 @@
 # PhishTrace
 
-PhishTrace analyzes email files locally and explains which signals contributed to a risk score. The standalone CLI and FastAPI service share one offline detection engine. The API stores reduced reports and action history in PostgreSQL. The React dashboard shows live statistics, investigation reports and scan activity. Monitored AWS deployment is planned.
+PhishTrace analyzes email files locally and explains which signals contributed to a risk score. The standalone CLI and FastAPI service share one offline detection engine. The API stores reduced reports and action history in PostgreSQL. The React dashboard shows live statistics, investigation reports and scan activity.
+
+## AWS demonstration
+
+Terraform deploys a digest-pinned image from private ECR to two EC2 instances across two Stockholm availability zones. Session Manager forwards localhost traffic to an internal ALB. Both replicas share a private, encrypted Single-AZ PostgreSQL instance over verified TLS. The database is a shared failure point. Use synthetic messages only.
+
+1. Follow the [operator runbook](infra/README.md) for deployment, migration, access on port 9090 and cleanup.
+2. Use the [CloudWatch guide](infra/monitoring.md) to check host health, request outcomes and logs by request or scan ID.
+3. Review the [controlled application failover](docs/failover-test.md). The test measured 98.17% success across 545 probes, including 10 HTTP 502 responses during detection. After the test, we deployed a seventh alarm to detect bursts of ALB-generated 5XX responses.
 
 ## Run the packaged application
 
@@ -28,7 +36,7 @@ In **Scan History**, enter the full scan ID or its first few hexadecimal digits 
 
 The sidebar checks database-backed API readiness every 30 seconds while the tab is visible. It shows the engine version from the most recent successful readiness check. See the [API guide](docs/api.md#contract) for search syntax, evidence retention and scoring limits.
 
-Run `npm.cmd test`, `npm.cmd run lint` and `npm.cmd run build` inside `frontend`. The build checks strict TypeScript and writes static assets to `frontend/dist`. Vite proxies relative `/api` and `/health` requests to the local API during development. Set `API_PROXY_TARGET` to override the development target. Hash navigation allows a future backend image to serve the build at the site root alongside those routes. The packaged API serves the built assets at the site root.
+Run `npm.cmd test`, `npm.cmd run lint` and `npm.cmd run build` inside `frontend`. The build checks strict TypeScript and writes static assets to `frontend/dist`. Vite proxies relative `/api` and `/health` requests to the local API during development. Set `API_PROXY_TARGET` to override the development target. The packaged API serves the built assets at the site root.
 
 ## Run the local API
 
