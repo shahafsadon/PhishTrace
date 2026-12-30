@@ -9,7 +9,7 @@ x-postgres: &postgres
     retries: 20
 
 x-runtime: &runtime
-  image: phishtrace-app:local
+  image: ${APP_IMAGE:-phishtrace-app:local}
   platform: linux/amd64
   pull_policy: never
   read_only: true
@@ -23,8 +23,19 @@ x-runtime: &runtime
     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a local password in .env}
     PGSSLMODE: disable
     API_DOCS: ${API_DOCS:-false}
+    CACHE_HOST: ${CACHE_HOST:-}
+    CACHE_TTL: ${CACHE_TTL:-30}
 
 services:
+  valkey:
+    image: valkey/valkey:8-alpine
+    profiles: [cache]
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${CACHE_PORT:-56379}:6379"
+    tmpfs:
+      - /data
+
   migrate:
     <<: *runtime
     command: ["python", "-m", "alembic", "-c", "alembic.ini", "upgrade", "head"]
