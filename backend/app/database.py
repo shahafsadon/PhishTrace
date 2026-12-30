@@ -16,9 +16,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def database_url(*, test: bool = False) -> URL:
     load_dotenv(ROOT / ".env")
-    password = os.getenv("POSTGRES_PASSWORD")
+    password_file = None if test else os.getenv("POSTGRES_PASSWORD_FILE")
+    password = (
+        Path(password_file).read_text(encoding="utf-8").rstrip("\r\n")
+        if password_file else os.getenv("POSTGRES_PASSWORD")
+    )
     if not password:
-        raise RuntimeError("Set POSTGRES_PASSWORD in the environment or project .env file.")
+        raise RuntimeError("Provide a non-empty PostgreSQL password.")
     name = "phishtrace_test" if test else os.getenv("DB_NAME", "phishtrace")
     user = name if test else os.getenv("DB_USER", "phishtrace")
     return URL.create(
