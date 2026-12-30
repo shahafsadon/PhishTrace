@@ -12,6 +12,8 @@ Terraform deploys a digest-pinned image from private ECR to two EC2 instances ac
 
 ## Run the packaged application
 
+The [statistics cache and benchmark guide](docs/performance.md) covers optional local Valkey, a private ElastiCache node and measuring database work. Caching defaults to off.
+
 With Docker Desktop running Linux containers, follow the [one-time environment setup](docs/docker.md) and run the following from the repository root.
 
 ```powershell
