@@ -25,7 +25,7 @@ resource "aws_iam_role_policy" "app" {
   role = aws_iam_role.app.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid    = "SessionChannels"
         Effect = "Allow"
@@ -66,6 +66,11 @@ resource "aws_iam_role_policy" "app" {
         Resource  = "*"
         Condition = { StringEquals = { "cloudwatch:namespace" = "PhishTrace/Host" } }
       }
-    ]
+      ], local.use_cache ? [{
+        Sid      = "ReadStatsLogin"
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = aws_secretsmanager_secret.cache[0].arn
+    }] : [])
   })
 }

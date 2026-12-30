@@ -1,3 +1,8 @@
+variable "cache_mode" {
+  type    = string
+  default = "off"
+}
+
 variable "network" {
   type = object({
     vpc_id               = string

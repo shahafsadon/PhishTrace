@@ -37,6 +37,11 @@ resource "aws_launch_template" "app" {
     image     = var.image
     database  = var.database
     log_group = aws_cloudwatch_log_group.app.name
+    cache = local.use_cache ? {
+      host       = aws_elasticache_replication_group.stats[0].primary_endpoint_address
+      user       = aws_elasticache_user.stats[0].user_name
+      secret_arn = aws_secretsmanager_secret.cache[0].arn
+    } : null
   }))
 }
 

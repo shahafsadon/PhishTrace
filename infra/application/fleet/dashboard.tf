@@ -144,6 +144,26 @@ resource "aws_cloudwatch_dashboard" "operations" {
             | limit 30
           QUERY
         }
+      }],
+      [for cache in aws_elasticache_replication_group.stats : {
+        type       = "text", x = 0, y = 62, width = 24, height = 2
+        properties = { markdown = "## Valkey • shared statistics", background = "transparent" }
+      }],
+      [for cache in aws_elasticache_replication_group.stats : {
+        type = "metric", x = 0, y = 64, width = 12, height = 6
+        properties = {
+          title = "Cache hits and misses per minute", region = local.region, period = 60, stat = "Sum"
+          metrics = [for metric in ["CacheHits", "CacheMisses"] :
+            ["AWS/ElastiCache", metric, "CacheClusterId", "${cache.replication_group_id}-001", "CacheNodeId", "0001"]
+          ]
+        }
+      }],
+      [for cache in aws_elasticache_replication_group.stats : {
+        type = "metric", x = 12, y = 64, width = 12, height = 6
+        properties = {
+          title   = "Mean read command latency (µs)", region = local.region, period = 60, stat = "Average"
+          metrics = [["AWS/ElastiCache", "GetTypeCmdsLatency", "CacheClusterId", "${cache.replication_group_id}-001", "CacheNodeId", "0001"]]
+        }
       }]
     )
   })
