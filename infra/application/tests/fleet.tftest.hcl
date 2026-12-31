@@ -70,6 +70,10 @@ run "two_private_targets" {
   }
 
   assert {
+    condition     = length(aws_autoscaling_group.app.instance_refresh) == 0
+    error_message = "Changing the template must not automatically replace the serving hosts."
+  }
+  assert {
     condition     = length(aws_elasticache_replication_group.stats) == 0 && !strcontains(base64decode(aws_launch_template.app.user_data), "CACHE_HOST")
     error_message = "Off mode must omit the cache and its client settings."
   }
@@ -165,6 +169,11 @@ run "enable_cache" {
   command = plan
   module { source = "./fleet" }
   variables { cache_mode = "enabled" }
+
+  assert {
+    condition     = length(aws_autoscaling_group.app.instance_refresh) == 0
+    error_message = "Cache activation must wait for explicit, readiness-gated replacements."
+  }
 
   assert {
     condition = (

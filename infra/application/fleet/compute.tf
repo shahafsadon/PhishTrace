@@ -63,14 +63,9 @@ resource "aws_autoscaling_group" "app" {
     id      = aws_launch_template.app.id
     version = aws_launch_template.app.latest_version
   }
-  instance_refresh {
-    strategy = "Rolling"
-    preferences {
-      min_healthy_percentage = 50
-      max_healthy_percentage = 100
-      instance_warmup        = 180
-    }
-  }
+  # Deliberately omit instance_refresh. A launch template update sets the version
+  # for new hosts. Gate each replacement on ALB readiness and cache evidence
+  # using the deployment runbook, since EC2 health alone cannot verify either.
   dynamic "tag" {
     for_each = { Name = local.name, Project = "phishtrace", Environment = "demo", ManagedBy = "terraform", Stack = "application" }
     content {
