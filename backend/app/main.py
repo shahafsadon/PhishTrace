@@ -12,11 +12,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
+from .cache import StatsCache
 from .database import ROOT, Action, Scan, database_url, make_engine
 from .detection import analyze
 from .detection.models import ENGINE_VERSION
@@ -96,7 +98,15 @@ def public_report(scan: Scan) -> ScanReport:
         "content": {"multipart/form-data": {"schema": ScanUpload.model_json_schema()}},
     }
 })
-def create_scan(request: Request, raw: Annotated[bytes, Depends(read_upload)]) -> ScanReport:
+async def create_scan(request: Request, raw: Annotated[bytes, Depends(read_upload)]) -> ScanReport:
+    result = await run_in_threadpool(save_scan, request, raw)
+    # The transaction has committed. Cache failure must never undo a successful upload.
+    if not await request.app.state.cache.invalidate():
+        request.state.cache_log = {"cache_invalidation": "unavailable"}
+    return result
+
+
+def save_scan(request: Request, raw: bytes) -> ScanReport:
     """Analyze one email and atomically save the report and creation event."""
     scan, preview = assess(raw)
     with Session(request.app.state.engine) as session, session.begin():
@@ -134,7 +144,24 @@ def history(engine: Engine, query: Pagination, model: type[Scan] | type[Action])
 
 
 @router.get("/stats")
-def stats(request: Request) -> ScanStats:
+async def stats(request: Request) -> ScanStats:
+    cache: StatsCache = request.app.state.cache
+    start = perf_counter()
+    status, cached, token = await cache.lookup()
+    request.state.cache_log = {
+        "cache_status": status,
+        "cache_lookup_ms": round((perf_counter() - start) * 1000, 3),
+        "db_aggregations": 0,
+    }
+    if cached is not None:
+        return cached
+    result = await run_in_threadpool(aggregate_stats, request)
+    if token and not await cache.publish(token, result):
+        request.state.cache_log["cache_fill"] = "skipped"
+    return result
+
+
+def aggregate_stats(request: Request) -> ScanStats:
     """Aggregate the full history in one snapshot without reading report JSON."""
     bands = get_args(Risk)
     statement = select(
@@ -144,6 +171,7 @@ def stats(request: Request) -> ScanStats:
     )
     with Session(request.app.state.engine) as session:
         row = session.execute(statement).mappings().one()
+        request.state.cache_log["db_aggregations"] = 1
     return ScanStats(
         total=row["total"],
         counts={band: row[band] for band in bands},
@@ -192,6 +220,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await app.state.cache.close()
             if engine is None:
                 pool.dispose()
 
@@ -201,6 +230,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         openapi_url="/openapi.json" if docs else None,
     )
     app.state.engine = pool
+    app.state.cache = StatsCache()
     install_operations(app)
     app.include_router(router)
 

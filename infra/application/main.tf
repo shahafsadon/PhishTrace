@@ -1,3 +1,13 @@
+variable "cache_mode" {
+  description = "off, prepare (cache only), or enabled (roll out a cache-aware image)."
+  type        = string
+  default     = "off"
+  validation {
+    condition     = contains(["off", "prepare", "enabled"], var.cache_mode) && (var.cache_mode == "off" || var.image_digest != null)
+    error_message = "Use off, prepare or enabled. Caching requires a deployed fleet."
+  }
+}
+
 variable "image_digest" {
   description = "Verified Linux AMD64 ECR digest. Null selects only the registry."
   type        = string
@@ -46,6 +56,7 @@ module "fleet" {
   ami            = data.aws_ssm_parameter.al2023[0].value
   image          = "${aws_ecr_repository.application.repository_url}@${data.aws_ecr_image.release[0].image_digest}"
   repository_arn = aws_ecr_repository.application.arn
+  cache_mode     = var.cache_mode
 }
 
 output "deployment" {

@@ -2,19 +2,25 @@
 
 import json
 import logging
+import os
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from redis import Redis
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from app import main
+from app.cache import StatsCache
 from app.database import ROOT, Action, database_url, make_engine
 from app.detection import analyze
 from app.detection.parser import MAX_BYTES
@@ -22,6 +28,29 @@ from app.main import create_app
 
 SCANS = "/api/v1/scans"
 ACTIONS = "/api/v1/actions"
+STATS = "/api/v1/stats"
+
+
+@pytest.fixture(autouse=True)
+def disable_cache(monkeypatch):
+    # Never share keys with a developer's running application.
+    monkeypatch.setenv("CACHE_HOST", "")
+
+
+@pytest.fixture
+def valkey(disable_cache, monkeypatch):
+    port = os.getenv("TEST_CACHE_PORT")
+    if not port:
+        pytest.skip("Set TEST_CACHE_PORT to run local Valkey integration tests")
+    monkeypatch.setenv("CACHE_HOST", "127.0.0.1")
+    monkeypatch.setenv("CACHE_PORT", port)
+    monkeypatch.setenv("CACHE_TTL", "30")
+    monkeypatch.setattr(StatsCache, "key", "test:" + uuid4().hex)
+    with Redis(host="127.0.0.1", port=int(port), socket_timeout=1) as local:
+        try:
+            yield local
+        finally:
+            local.delete(StatsCache.key)
 
 
 @pytest.fixture
@@ -291,13 +320,108 @@ def test_migration_round_trip(database: Engine):
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0001"
 
 
-def test_empty_stats(client: TestClient):
+def stats_logs(caplog):
+    records = (json.loads(row.message) for row in caplog.records if row.name == "phishtrace")
+    return [record for record in records if record["route"] == STATS]
+
+
+def test_empty_stats(client: TestClient, caplog):
     response = client.get("/api/v1/stats")
     assert response.status_code == 200
     assert response.json() == {
         "total": 0, "average_duration_ms": None, "engine_version": analyze(b"hello").engine_version,
         "counts": {"Low": 0, "Medium": 0, "High": 0, "Critical": 0},
     }
+    assert stats_logs(caplog)[0]["cache_status"] == "disabled"
+
+
+def test_shared_stats_and_invalidation(database, valkey, caplog):
+    with TestClient(create_app(database)) as first, TestClient(create_app(database)) as second:
+        assert first.get(STATS).json()["total"] == 0
+        assert second.get(STATS).json()["total"] == 0
+        assert upload(second, b"Private test content").status_code == 201
+        assert valkey.get(StatsCache.key) is None
+        result = first.get(STATS).json()
+        assert result["total"] == 1
+        assert json.loads(valkey.get(StatsCache.key)) == result == second.get(STATS).json()
+        assert "Private test content" not in caplog.text
+        assert 0 < valkey.ttl(StatsCache.key) <= 30
+    assert [(r["cache_status"], r["db_aggregations"]) for r in stats_logs(caplog)] == [
+        ("miss", 1), ("hit", 0), ("miss", 1), ("hit", 0),
+    ]
+
+
+def test_stats_expire(database, valkey, monkeypatch, caplog):
+    monkeypatch.setenv("CACHE_TTL", "1")
+    with TestClient(create_app(database)) as api:
+        assert api.get(STATS).status_code == 200
+        assert 0 < valkey.pttl(StatsCache.key) <= 1000
+        time.sleep(1.1)
+        assert api.get(STATS).status_code == 200
+        assert [r["cache_status"] for r in stats_logs(caplog)] == ["miss", "miss"]
+
+
+def test_rollback_preserves_warm_stats(database, valkey, caplog):
+    def invalid_event(mapper, connection, action):
+        action.event = "invalid"
+
+    with TestClient(create_app(database)) as api:
+        assert api.get(STATS).status_code == 200
+        event.listen(Action, "before_insert", invalid_event)
+        try:
+            assert upload(api, b"hello").status_code == 500
+        finally:
+            event.remove(Action, "before_insert", invalid_event)
+        assert api.get(STATS).json()["total"] == 0
+        assert stats_logs(caplog)[-1]["cache_status"] == "hit"
+
+
+def test_late_query_cannot_publish_after_commit(database, valkey, monkeypatch):
+    queried, resume = Event(), Event()
+    aggregate = main.aggregate_stats
+
+    def delayed(request):
+        result = aggregate(request)
+        queried.set()
+        assert resume.wait(5)
+        return result
+
+    monkeypatch.setattr(main, "aggregate_stats", delayed)
+    with TestClient(create_app(database)) as api, ThreadPoolExecutor(1) as worker:
+        pending = worker.submit(api.get, STATS)
+        try:
+            assert queried.wait(5)
+            assert upload(api, b"hello").status_code == 201
+        finally:
+            resume.set()
+        assert pending.result().json()["total"] == 0
+        assert api.get(STATS).json()["total"] == 1
+
+
+def test_unavailable_cache(database, monkeypatch, caplog):
+    monkeypatch.setenv("CACHE_HOST", "127.0.0.1")
+    monkeypatch.setenv("CACHE_PORT", "1")
+    with TestClient(create_app(database)) as api:
+        assert api.get("/health/ready").status_code == 200
+        assert upload(api, b"hello").status_code == 201
+        assert api.get(STATS).json()["total"] == 1
+    record = stats_logs(caplog)[0]
+    assert record["cache_status"] == "unavailable" and record["db_aggregations"] == 1
+    assert record["cache_lookup_ms"] >= 0
+
+
+def test_unreachable_tls_primary(database, monkeypatch, tmp_path, caplog):
+    login = tmp_path / "login"
+    login.write_text("synthetic-test-value")
+    monkeypatch.setenv("CACHE_HOST", "127.0.0.2")
+    monkeypatch.setenv("CACHE_PORT", "1")
+    monkeypatch.setenv("CACHE_USER", "testuser")
+    monkeypatch.setenv("CACHE_PASSWORD_FILE", str(login))
+    with TestClient(create_app(database)) as api:
+        assert api.get(STATS).status_code == 200
+        assert api.get("/health/ready").status_code == 200
+        assert stats_logs(caplog)[0]["cache_status"] == "unavailable"
+        assert login.read_text() not in caplog.text
 
 
 def test_stats_cover_all_scans(client: TestClient, samples: Path):

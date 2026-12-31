@@ -83,5 +83,6 @@ def install_operations(app: FastAPI) -> None:
             "scan_id": getattr(request.state, "scan_id", None),
             "status": status,
             "duration_ms": round((perf_counter() - start) * 1000, 2),
+            **getattr(request.state, "cache_log", {}),
         }))
         return response

@@ -37,6 +37,11 @@ resource "aws_launch_template" "app" {
     image     = var.image
     database  = var.database
     log_group = aws_cloudwatch_log_group.app.name
+    cache = local.use_cache ? {
+      host       = aws_elasticache_replication_group.stats[0].primary_endpoint_address
+      user       = aws_elasticache_user.stats[0].user_name
+      secret_arn = aws_secretsmanager_secret.cache[0].arn
+    } : null
   }))
 }
 
@@ -58,14 +63,9 @@ resource "aws_autoscaling_group" "app" {
     id      = aws_launch_template.app.id
     version = aws_launch_template.app.latest_version
   }
-  instance_refresh {
-    strategy = "Rolling"
-    preferences {
-      min_healthy_percentage = 50
-      max_healthy_percentage = 100
-      instance_warmup        = 180
-    }
-  }
+  # Deliberately omit instance_refresh. A launch template update sets the version
+  # for new hosts. Gate each replacement on ALB readiness and cache evidence
+  # using the deployment runbook, since EC2 health alone cannot verify either.
   dynamic "tag" {
     for_each = { Name = local.name, Project = "phishtrace", Environment = "demo", ManagedBy = "terraform", Stack = "application" }
     content {
