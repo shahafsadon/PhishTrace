@@ -183,17 +183,90 @@ terraform -chdir=infra/application apply prepare.tfplan
 aws elasticache describe-replication-groups --replication-group-id phishtrace-demo-stats --query 'ReplicationGroups[0].[Status,AtRestEncryptionEnabled,TransitEncryptionEnabled,ClusterEnabled,MemberClusters]'
 ```
 
-Confirm one available primary, both encryption settings true and cluster mode disabled. Close the dashboard tunnel before rolling the hosts. Activation changes the role policy, launch template and ASG. Monitor ALB target health throughout the refresh. Follow the [rollback and hit verification steps](../docs/performance.md#aws-rollout).
+Confirm one available primary, both encryption settings true and cluster mode disabled. Keep the dashboard tunnel open. Preserve the current release digest in a private backup before selecting a new image. Verify both immutable digests in ECR. Record the previous template version and two original instance IDs privately. Check both instances are InService and healthy in separate zones, both ALB targets are healthy and no scaling activity or refresh is active. Compare scan and action history before and after deployment. Avoid writes during mixed versions because the old client cannot invalidate cached statistics.
 
 ```powershell
+$group = 'phishtrace-demo'
+$deployment = terraform -chdir=infra/application output -json deployment | ConvertFrom-Json
+aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names $group --query 'AutoScalingGroups[0].Instances[].[InstanceId,AvailabilityZone,LaunchTemplate.Version,HealthStatus,LifecycleState]'
+aws autoscaling describe-instance-refreshes --auto-scaling-group-name $group --query 'InstanceRefreshes[0].Status'
+aws autoscaling describe-scaling-activities --auto-scaling-group-name $group --query 'Activities[?EndTime==null].StatusCode'
+aws ssm describe-sessions --state Active --query 'Sessions[].[Target,DocumentName]'
+.\infra\scripts\Access-PhishTrace.ps1 -Mode Check
+terraform -chdir=infra/foundation plan
+# After selecting the approved release in release.auto.tfvars.json
 Set-Content infra/application/cache.auto.tfvars 'cache_mode = "enabled"'
 terraform -chdir=infra/application plan -out=activate.tfplan
 terraform -chdir=infra/application show activate.tfplan
+# Only after approval of the three in-place updates
 terraform -chdir=infra/application apply activate.tfplan
-aws autoscaling describe-instance-refreshes --auto-scaling-group-name phishtrace-demo --max-records 1 --query 'InstanceRefreshes[0].[Status,PercentageComplete]'
 ```
 
-Wait for a successful refresh, repeat step 5 and check both plans for zero changes. Inspect `phishtrace-demo-operations` in CloudWatch in Stockholm, including the seven alarms and Valkey metrics. Confirm a miss and subsequent hit across repeated statistics requests using the log query in the guide.
+#### Replace one application host at a time
+
+Activation adds only the dedicated cache secret read, updates launch template user data and points the existing ASG at the new version. Terraform does not start an instance refresh. The group uses EC2 health, so a fixed delay cannot guarantee application readiness. Confirm the same two hosts are still serving after apply. Sample `/health/ready` through the ALB throughout, recording timestamps, HTTP codes and connection errors. Keep the healthy survivor and stop on failed validation. Require 45 consecutive successful one-second probes before each replacement.
+
+Identify the 9090 forwarding host from the session target and local plugin process. Extract only the target ID because the full Session Manager command line can contain sensitive information.
+
+```powershell
+$listener = Get-NetTCPConnection -State Listen -LocalPort 9090 | Select-Object -First 1
+$plugin = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
+$forwarder = [regex]::Match($plugin.CommandLine, '\bi-[0-9a-f]{17}\b').Value
+$forwarder
+```
+
+Match the ID to the active forwarding session and ASG membership. Stop if missing or ambiguous. Choose the **other original** first. Run this command once per approved replacement, never in a loop.
+
+```powershell
+$retire = Read-Host 'Verified original instance ID outside the active tunnel'
+if (!$forwarder -or $retire -eq $forwarder) { throw 'Check the tunnel target before proceeding.' }
+aws autoscaling terminate-instance-in-auto-scaling-group --instance-id $retire --no-should-decrement-desired-capacity
+```
+
+Recheck group membership above. Wait for the new ID to use the intended template version and reach Healthy and InService. Verify both EC2 checks, both target IDs and SSM before opening a shell on the replacement.
+
+```powershell
+$replacement = Read-Host 'Verified new instance ID'
+aws ec2 wait instance-status-ok --instance-ids $replacement
+aws ec2 describe-instance-status --instance-ids $replacement --query 'InstanceStatuses[].[SystemStatus.Status,InstanceStatus.Status]'
+aws elbv2 describe-target-health --target-group-arn $deployment.target_group --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State]'
+.\infra\scripts\Access-PhishTrace.ps1 -Mode Check
+aws ssm start-session --target $replacement
+```
+
+In the authorized shell verify the container is running at the approved digest and local readiness returns 200. Use the hostname to identify its application log stream.
+
+```bash
+hostname
+systemctl is-active phishtrace
+sudo -n docker inspect --format '{{.State.Running}} {{.Config.Image}}' phishtrace
+curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:8000/health/ready
+exit
+```
+
+Send repeated GETs to `/api/v1/stats` via the tunnel. Readiness verifies PostgreSQL even when the cache is unavailable.
+
+```powershell
+1..12 | ForEach-Object {
+    $response = Invoke-WebRequest http://127.0.0.1:9090/api/v1/stats -TimeoutSec 7
+    $response.Headers['X-Request-ID']
+}
+```
+
+In Logs Insights select `/phishtrace/demo/application` and the last five minutes. Match the request IDs to the replacement's hostname. Require a hit with zero aggregations and check for fallback. If all requests reached the old host, repeat the reads. Confirm history and follow the [cache verification guide](../docs/performance.md#aws-rollout).
+
+```text
+fields @timestamp, @logStream, request_id, cache_status, db_aggregations, duration_ms
+| filter route = "/api/v1/stats" and status = 200
+| sort @timestamp desc
+| limit 50
+```
+
+Open a temporary tunnel using step 5 with the new zone and port 9091. Verify readiness and move probes there before closing the original 9090 tunnel. Reopen 9090 through the new host, verify it, move probes back and close only the temporary tunnel. Repeat the full gate before replacing the remaining original, then verify the second host the same way. Confirm desired capacity two, no refresh, seven alarms OK, 23 widgets and both Terraform plans clean.
+
+For a failed first replacement, leave the survivor running. After rollback approval select the previous release digest and `prepare`, review a fresh plan and restore the previous configuration. Replace only the failed host through the same gate. If an enabled host still serves, keep its secret access until healthy replacements can take traffic. Never reuse an old plan.
+
+During the cache activation rehearsal, the two new targets passed the full EC2 and ALB health checks about 255 and 263 seconds after their respective replacement requests. The former 180-second warmup would have elapsed before either target was confirmed ready. See [observed availability and cache results](../docs/performance.md#live-aws-validation).
 
 ### 6. Retire after separate approval
 
