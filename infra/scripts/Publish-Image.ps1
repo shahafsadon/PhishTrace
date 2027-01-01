@@ -22,6 +22,7 @@ try {
     aws ecr get-login-password --profile phishtrace --region eu-north-1 |
         docker --config $config.FullName login --username AWS --password-stdin $registry
     docker --config $config.FullName push $image
+    # Pin what ECR will serve to new instances, independently of the local Docker tag.
     $digest = aws ecr describe-images --profile phishtrace --region eu-north-1 --repository-name phishtrace-demo --image-ids "imageTag=$Tag" --query 'imageDetails[0].imageDigest' --output text
     if ($digest -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Release digest unavailable.' }
     @{image_digest=$digest} | ConvertTo-Json | Set-Content "$app/release.auto.tfvars.json" -Encoding utf8

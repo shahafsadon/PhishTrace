@@ -40,6 +40,7 @@ def measure(engine, enabled, logs):
             response.raise_for_status()
             if response.json()["total"] != ROWS:
                 raise RuntimeError("Unexpected benchmark dataset")
+        # Exclude pool setup and the initial cache fill from both measurement windows.
         logs.events.clear()
         latencies = []
         errors = 0

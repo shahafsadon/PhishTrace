@@ -15,6 +15,8 @@ class Rule:
     explanation: str
 
 
+# Related clues can describe the same tactic. Cap each category so a pile of
+# similar findings cannot dominate the assessment.
 CAPS = {"Sender": 30, "Links": 25, "Wording": 20, "Attachments": 25}
 MAX_SCORE = 100
 MAX_EVIDENCE_LENGTH = 200

@@ -25,6 +25,7 @@ do {
     $nodes = @($group.Instances | Where-Object {
         $_.LifecycleState -eq 'InService' -and $_.InstanceId -in $online -and (!$Zone -or $_.AvailabilityZone -eq $Zone)
     })
+    # Database setup must work before the first migration makes the ALB healthy.
     if ($Mode -ne 'Database') {
         $targets = (Read-Cloud @('elbv2','describe-target-health','--target-group-arn',$deployment.target_group)).TargetHealthDescriptions
         $healthy = @($targets | Where-Object { $_.TargetHealth.State -eq 'healthy' } | ForEach-Object { $_.Target.Id })

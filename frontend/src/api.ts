@@ -81,6 +81,8 @@ export const api = {
   report: (id: string) => request<Report>('/api/v1/scans/' + encodeURIComponent(id)),
   upload: async (file: File) => {
     if (uploading) throw new Error('A scan is already in progress.')
+    // Let fetch set the multipart boundary. A failed response may follow a
+    // committed scan, so retrying automatically could create a duplicate.
     const body = new FormData()
     body.append('file', file)
     uploading = true

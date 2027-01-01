@@ -21,6 +21,8 @@ resource "aws_cloudwatch_log_group" "app" {
 }
 
 resource "aws_iam_role_policy" "app" {
+  # The host pulls the image and retrieves runtime secrets. Database migration
+  # privileges stay with the operator and never enter this instance profile.
   name = local.name
   role = aws_iam_role.app.id
   policy = jsonencode({

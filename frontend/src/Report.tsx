@@ -66,6 +66,7 @@ function FindingGroup({
 }
 
 export function HistoricalReport({ id }: { id: string }) {
+  // Only the original upload can show evidence. A saved URL loads the reduced report.
   const { data, state } = useLoad(useCallback(() => api.report(id), [id]))
   return data ? (
     <Investigation report={data} historical />
