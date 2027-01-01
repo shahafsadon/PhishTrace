@@ -176,6 +176,7 @@ def parse_text(text: str, html: bool, mail: ParsedEmail) -> TextPart:
         text = " ".join(extractor.chunks)
     else:
         text = extract_links(part, text)
+    # Fold compatibility characters and spacing only after preserving link targets.
     part.text = " ".join(normalize("NFKC", text).casefold().split())
     return part
 
@@ -197,6 +198,7 @@ def read_message(raw: bytes, mail: ParsedEmail) -> None:
         mail.limitations.append("No email headers. Sender and attachment checks unavailable.")
         bodies = iter([(raw.decode("utf-8", "replace"), False)])
 
+    # Joining the subject to a body can invent a request or extend a negation.
     if subject:
         mail.subject = parse_text(subject, False, mail)
     total_chars = len(subject)

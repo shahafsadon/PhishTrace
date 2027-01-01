@@ -55,6 +55,7 @@ def install_operations(app: FastAPI) -> None:
     @app.middleware("http")
     async def log_request(request: Request, call_next: RequestResponseEndpoint) -> Response:
         start = perf_counter()
+        # One server-generated ID joins the HTTP response, audit row and log stream.
         request.state.request_id = uuid4()
         try:
             response = await call_next(request)

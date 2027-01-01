@@ -62,10 +62,13 @@ class StatsCache:
             async with asyncio.timeout(0.35):
                 value = await self.client.get(self.key)
                 if value is None:
+                    # The short reservation bounds an abandoned fill. Only the
+                    # published result gets the full statistics TTL.
                     token = "pending:" + uuid4().hex
                     reserved = await self.client.set(self.key, token, nx=True, ex=5)
                     return "miss", None, token if reserved else None
                 if value.startswith("pending:"):
+                    # Prefer an independent database read over waiting for another host.
                     return "miss", None, None
                 return "hit", ScanStats.model_validate_json(value), None
         except CACHE_ERRORS:

@@ -15,6 +15,8 @@ resource "aws_lb_target_group" "app" {
   target_type          = "instance"
   deregistration_delay = 30
 
+  # Route only to hosts that can query PostgreSQL. EC2 health independently
+  # controls host replacement so a shared database outage cannot churn the fleet.
   health_check {
     path                = "/health/ready"
     matcher             = "200"

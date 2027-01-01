@@ -57,8 +57,8 @@ Use the last command after code or configuration changes. Restart alone keeps th
 
 If startup fails, inspect `docker compose logs --tail 50 migrate db`. Check port conflicts and the original database password. Editing .env does not rotate an existing PostgreSQL password. After correcting configuration, rerun startup. To explicitly retry migrations with the database healthy and current image built, run `docker compose run --rm migrate`. Do not reset the volume.
 
-## Future external PostgreSQL deployment
+## External PostgreSQL deployment
 
-Deploy the same application image on both EC2 instances. The local Compose database and its volume stay local. Supply DB_HOST (writer hostname), DB_PORT (typically 5432), DB_NAME, DB_USER and POSTGRES_PASSWORD at runtime. Use managed secrets. Psycopg accepts libpq environment settings PGSSLMODE=verify-full and PGSSLROOTCERT pointing to a trusted CA bundle mounted read-only. Local Compose explicitly disables database TLS on its development network.
+Deploy the same application image on both EC2 instances. The local Compose database and its volume stay local. The [AWS deployment](../infra/README.md) supplies DB_HOST (writer hostname), DB_PORT, DB_NAME and DB_USER. POSTGRES_PASSWORD_FILE points to a read-only runtime file populated from Secrets Manager. Psycopg accepts libpq environment settings PGSSLMODE=verify-full and PGSSLROOTCERT pointing to a trusted CA bundle mounted read-only. Local Compose explicitly disables database TLS on its development network.
 
 Run `python -m alembic -c alembic.ini upgrade head` once per release with a migration role before rolling out replicas. Use a restricted runtime role. Each process has four pooled connections plus two overflow slots. Budget twelve connections for two single-process replicas plus administrative headroom. Route the ALB to port 8000 and check /health/ready. Configure HTTPS, network restrictions, authentication, retention and log forwarding before external exposure. No shared upload storage or sticky sessions are required.

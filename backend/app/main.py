@@ -111,6 +111,7 @@ def save_scan(request: Request, raw: bytes) -> ScanReport:
     scan, preview = assess(raw)
     with Session(request.app.state.engine) as session, session.begin():
         session.add(scan)
+        # Allocate the scan ID now, but commit only if its audit event also succeeds.
         session.flush()
         session.add(Action(scan_id=scan.id, event="scan_created", request_id=request.state.request_id))
         result = public_report(scan)
@@ -207,6 +208,7 @@ def actions(request: Request, query: Annotated[Pagination, Query()]) -> Page[Act
 
 
 def check_database(engine: Engine) -> None:
+    """Check access to both tables even on an empty database. Valkey is optional."""
     with engine.connect() as connection:
         connection.execute(text("SELECT scans.id, actions.id FROM scans, actions LIMIT 0"))
 

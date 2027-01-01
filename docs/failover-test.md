@@ -72,7 +72,7 @@ Both instances finished Healthy and InService, both ALB targets were healthy and
 * Use direct target polling for early recovery decisions. Allow additional time for metric publication and alarm evaluation. Application health recovered several minutes before alarm clearance.
 * The single client, protected tunnel, light traffic and shared Single-AZ database limit conclusions about broader availability. No EC2 failure, ASG replacement or database failover was attempted.
 
-Use **30 December 2026, UTC** in Stockholm. Capture evidence before the three-day application log retention expires.
+The [captured ALB charts](screenshots/failover.webp) show the health transition and ALB error spike with clock labels two hours ahead of this report. For example, 14:13 on the chart corresponds to 12:13 UTC. Use **30 December 2026, UTC** in the Stockholm region to compare with the timeline. Application logs expire after three days. Recreated alarms may lack the original history. If data has expired, label archived evidence clearly. A general Logs Insights count includes unrelated requests. Only the recorded probe IDs define the test population.
 
 | View | UTC range | What to capture |
 |---|---|---|
@@ -81,9 +81,82 @@ Use **30 December 2026, UTC** in Stockholm. Capture evidence before the three-da
 | Application logs | 12:14:10–12:18:25 | Group statistics requests by host stream to show survivor traffic. The synthetic creation event is at 12:14:07. |
 | Restored distribution | 12:18:40–12:21:40 | Compare statistics requests by stream after recovery. |
 
-For the two traffic screenshots, select the application log group in Logs Insights. Redact account, host and request identifiers before publishing.
+For a follow-up traffic comparison within retention, select the application log group in Logs Insights. Redact account, host and request identifiers before publishing.
 
 ```sql
 filter route = "/api/v1/stats" and method = "GET"
 | stats count(*) as requests by @logStream, status
 ```
+
+
+## Optional controlled rehearsal
+
+**Disruptive. Separate approval required.** The report above is historical. This procedure stops only one application service. Never run it during a rollout, on a shared production fleet or without a second working recovery session. It does not reproduce the original controller automatically.
+
+1. Follow the [AWS checks](../README.md#live-demonstration) from the repository root. Require two healthy targets across zones, EC2 checks OK, seven alarms OK, RDS available, no scaling activity, both plans clean, interactive SSM and existing non-interactive sudo. Keep the dashboard tunnel open through zone B. Identify its exact target by [checking the listener](../infra/README.md#replace-one-application-host-at-a-time). Exclude it. Do not proceed on ambiguous identity.
+2. In a dedicated PowerShell 7 window, establish at least 30 consecutive successes. Keep sampling through recovery. Save the output privately if needed. Watch target health, survivor, RDS and capacity alarms continuously in another window. With the cache enabled, statistics alone cannot prove database health. Also check `/health/ready` and list existing scan summaries.
+3. Abort immediately for five consecutive probe failures, any survivor or database degradation, zero healthy targets, unexpected infrastructure activity, loss of monitoring or an unreliable timer. Use the early recovery command below first.
+
+```powershell
+$failures = 0
+while ($true) {
+    $start = [DateTime]::UtcNow
+    try {
+        $r = Invoke-WebRequest http://127.0.0.1:9090/api/v1/stats -TimeoutSec 2 -DisableKeepAlive -SkipHttpErrorCheck
+        $status = $r.StatusCode
+    } catch { $status = 'connection error' }
+    if ($status -eq 200) { $failures = 0 } else { $failures++ }
+    "$($start.ToString('o')) $status consecutive failures=$failures"
+    if ($failures -ge 5) { Write-Warning 'Restore service immediately' }
+    Start-Sleep -Milliseconds ([Math]::Max(0, [int](1000 - ([DateTime]::UtcNow - $start).TotalMilliseconds)))
+}
+```
+
+In each of two new PowerShell windows, set the profile and region as in the README. Match the non-forwarding ID against the two healthy ASG members. Use only authorized interactive sessions.
+
+```powershell
+$target = Read-Host 'Verified non-tunnel instance ID in eu-north-1a'
+aws ssm start-session --profile phishtrace --region eu-north-1 --target $target
+```
+
+In **both** Session Manager shells on the verified non-tunnel host, check `hostname` against the chosen EC2 private DNS name and run `sudo -n true`. Use Bash. In the first shell arm a unique transient timer. A functioning host and systemd are required. Do not continue if a command fails.
+
+```bash
+unit=phishtrace-restore-$(date +%s)
+echo "$unit"
+sudo -n systemctl is-active phishtrace.service
+sudo -n systemd-run --unit="$unit" --on-active=5min --timer-property=AccuracySec=1s /usr/bin/systemctl start phishtrace.service
+```
+
+In the **second shell**, enter the exact printed name. Independently verify an active waiting timer, the deadline, the service name and the start command. Keep this shell open for early recovery.
+
+```bash
+read -r -p 'Timer base name: ' unit
+sudo -n systemctl list-timers "$unit.timer" --all
+sudo -n systemctl show "$unit.service" -p ExecStart
+```
+
+**Early recovery from either shell** — start immediately if any abort condition occurs. The later timer start is idempotent.
+
+```bash
+sudo -n systemctl start phishtrace.service
+```
+
+**Disruption only after approval and independent verification.** In the first shell recheck that the timer has at least four minutes remaining and both targets are still healthy. If uncertain, do not stop anything. The subshell attempts restoration on exit or interruption. The host timer runs independently even if the session disappears.
+
+```bash
+sudo -n systemctl list-timers "$unit.timer" --all
+```
+
+```bash
+(
+  set -e
+  sudo -n systemctl is-active --quiet "$unit.timer"
+  trap 'sudo -n systemctl start phishtrace.service' EXIT
+  trap 'exit 1' INT TERM HUP
+  sudo -n systemctl stop phishtrace.service
+  while sudo -n systemctl is-active --quiet "$unit.timer"; do sleep 2; done
+)
+```
+
+Expect a temporary 2 → 1 → 2 transition, with possible HTTP failures during detection. Record UTC times, actual status counts and alarm history. Confirm service activation, both ALB targets, both health endpoints, unchanged existing records and traffic on both streams. Allow time for seven OK alarms, confirm both plans are clean, then stop sampling. Never infer a successful recovery from elapsed time alone.

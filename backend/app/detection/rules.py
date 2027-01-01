@@ -12,7 +12,7 @@ import tldextract
 
 from .models import Link, ParsedEmail, Signal
 
-# Pin the suffix snapshot via requirements.txt. Never download a list at scan time.
+# The CLI dependency pins the bundled suffix snapshot. Never fetch one during a scan.
 SUFFIXES = tldextract.TLDExtract(
     suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True,
     extra_suffixes=["example", "test", "invalid"],
@@ -179,7 +179,7 @@ def wording_rules(text: str) -> Iterator[Signal]:
 
 
 def content_rules(mail: ParsedEmail) -> Iterator[Signal]:
-    """Require all three signals in one body, never across MIME alternatives."""
+    """Check each part independently. Only signals in one body can earn context points."""
     if mail.subject:
         yield from wording_rules(mail.subject.text)
         yield from link_rules(mail.subject.links, mail)
@@ -201,6 +201,7 @@ DECOYS = {"pdf", "txt", "doc", "docx", "xls", "xlsx", "jpg", "png"}
 
 
 def attachment_rules(mail: ParsedEmail) -> Iterator[Signal]:
+    """Compare the final suffix with a possible decoy without opening the attachment."""
     for name in mail.filenames:
         filename = normalize("NFKC", name).casefold().rstrip(". ")
         parts = filename.split(".")

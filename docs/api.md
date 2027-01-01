@@ -61,7 +61,7 @@ Expect 60 points and High with engine 1.1. To verify persistence, stop and start
 | GET /health/live | 200 | Process responsiveness, independent of PostgreSQL. |
 | GET /health/ready | 200 or 503 | Checks database access to both tables with a four-second HTTP deadline. Returns `status` and `engine_version` when ready. |
 
-The dashboard reads `total`, `counts`, `average_duration_ms` and `engine_version` from the stats endpoint. PostgreSQL aggregates all scans in a single query. Empty history returns zero for each classification and a null mean. The engine version identifies the running scanner, independent of earlier assessments.
+The dashboard reads `total`, `counts`, `average_duration_ms` and `engine_version` from the stats endpoint. On a cache miss or when caching is disabled, PostgreSQL aggregates all scans in a single query. Empty history returns zero for each classification and a null mean. The engine version identifies the running scanner, independent of earlier assessments.
 
 Use `GET /api/v1/scans?scan_id=abcd&classification=High` to combine filters. A scan ID may be a full UUID or a prefix of 1 to 32 hexadecimal digits, case-insensitive, with optional standard UUID separators. Malformed values return 422. The query binds lower and upper UUID bounds so the primary key index remains usable. Filtering happens before the count and page selection. Searching creates no activity event.
 
@@ -81,8 +81,8 @@ Errors include `code`, `message` and `request_id`. Expect 400 for malformed mult
 - Reports retain rule IDs, categories, titles, points and explanations. Only the immediate POST response can show evidence. It allows matched phrases from a fixed vocabulary, recognized file extensions and IP family labels such as `IPv6 literal`. Other evidence is null. The database receives no evidence values, and GET returns `evidence: null` for each finding. The standalone CLI retains its original evidence output. Raw mail, filenames, attachment content and addresses are excluded. Development history persists until explicitly removed. No automatic expiration is configured.
 - JSON request logs contain UTC time, severity, event, method, route template, request ID, optional scan ID, HTTP status and request duration in milliseconds. Search for the response’s `X-Request-ID` in the `request_id` field. Logs exclude evidence and request bodies. Keep Uvicorn access logs disabled to avoid recording raw URLs.
 
-## Future deployment considerations
+## AWS deployment
 
-Two EC2 instances behind an ALB can use the same RDS PostgreSQL writer. No session affinity or shared upload directory is required. Check `/health/ready` for routing and `/health/live` for process health. Run migrations once per release. With one worker per instance, allow up to 12 application connections (4 pooled plus 2 overflow per worker), with additional capacity for migrations and administration.
+The two replicas share RDS PostgreSQL. Each process allows four pooled connections and two overflow slots. Allow up to twelve application connections, plus migration and administrative headroom. The [bootstrap](../infra/application/fleet/bootstrap.sh.tftpl) supplies `POSTGRES_PASSWORD_FILE` at runtime and requires verified TLS. A separate operator runs migrations.
 
-Compose is for local use. For deployment, supply `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `POSTGRES_PASSWORD` through the runtime environment. Use a restricted application role, a separate migration role, managed secrets and verified TLS. Configure authentication, retention, load balancer timeouts and log forwarding before exposure. The integration suite checks independent application pools against a shared local database. AWS routing and failover remain untested.
+Only statistics can use [shared Valkey](performance.md). A hit skips the aggregation. A cache error falls back to PostgreSQL. Readiness always queries PostgreSQL. The [failure exercise](failover-test.md) tested application routing to the survivor, leaving the database running.
